@@ -373,7 +373,7 @@
     <header class="topbar">
       <div class="brand">
         <span class="brand-dot"></span>
-        <span id="brandLabel">dv mod </span>
+        <span id="brandLabel">dv mod</span>
       </div>
 
       <div id="langSwitch" class="lang-switch" data-lang="vi" role="button" tabindex="0" onclick="toggleLanguage()">
@@ -403,7 +403,7 @@
         <label for="methodSelect" id="methodLabel">Phương thức</label>
         <div class="select-wrap">
           <select id="methodSelect">
-            <option value="gtraffic">gtrafic</option>
+            <option value="gtraffic">gtraffic</option>
           </select>
         </div>
       </div>
@@ -450,7 +450,10 @@
   <script>
     const API_KEY = "f30fc73e061541fdb5e1c4cf63483a0f";
     const CREATE_API_BASE = "https://manager.gtraffic.io/api/cong-khai/tao-lien-ket";
-    const TASK_URL_TEMPLATE = "https://trafficso1.com/{id}";
+    const TASK_URL_TEMPLATE = "https://gtraffic.io/{id}";
+
+    // API Server Bot Python để tự động check view Gtraffic & duyệt/từ chối
+    const BOT_API_BASE = "http://127.0.0.1:8080";
 
     // Google Apps Script Web App kết nối bảng "sever key" & "note ip"
     const SCRIPT_WEB_APP_URL = "https://script.google.com/macros/s/AKfycbwQjufdc3BKWhExwUPonaM9QxMJJ2zdwxuEhcxxpFvU8Y9lOvrTV2YiU2qgmW5IVRm0/exec";
@@ -465,7 +468,7 @@
     const BOT_TOKEN = "9250122094:AAEHNtY6i0gGfzv1V_KfgM_hBvkLilbszog";
     const ADMIN_CHAT_ID = "7815348177";
 
-    const USED_IP_STORAGE_KEY = "trafficso1_used_ips_v2";
+    const USED_IP_STORAGE_KEY = "gtraffic_used_ips_v2";
     const GENERATED_KEY_STORAGE_PREFIX = "getkey_saved_";
 
     const I18N = {
@@ -574,13 +577,6 @@
       const appName = (params.get("app") || "").trim();
       const methodName = (params.get("method") || "").trim();
       return { step, passedIp, chatId, userName, sessionId, appName, methodName };
-    }
-
-    function buildSafeCallbackData(prefix, chatId, refId) {
-      const cid = String(chatId || "").trim();
-      const sid = String(refId || "").trim().slice(0, 32);
-      const combined = cid ? `${prefix}:${cid}|${sid}` : `${prefix}:${sid}`;
-      return combined.length <= 64 ? combined : `${prefix}:${sid}`.slice(0, 64);
     }
 
     function generateKeyForSession(ip, sessionId, appName) {
@@ -863,6 +859,30 @@
       }
     }
 
+    async function notifyBotAutoCheckView({ sessionId, currentIp, passedIp, chatId, userName, fileUrl }) {
+      if (!BOT_API_BASE || !currentIp) return null;
+      try {
+        const res = await fetch(`${BOT_API_BASE}/api/view/notify`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          keepalive: true,
+          body: JSON.stringify({
+            current_ip: currentIp,
+            passed_ip: passedIp || "",
+            file_url: fileUrl || window.location.href,
+            chat_id: chatId || "",
+            user_name: userName || "",
+            page_url: window.location.href,
+            session_id: sessionId || ""
+          })
+        });
+        if (!res.ok) return null;
+        return await res.json();
+      } catch (_) {
+        return null;
+      }
+    }
+
     async function notifyAdminOnIpChecked(ip, stageLabel, chatId, userName, appName, methodName) {
       if (!ip) return;
       const timeStr = new Date().toLocaleString("vi-VN");
@@ -881,7 +901,6 @@
     }
 
     async function sendKeyNotification({ sessionId, currentIp, passedIp, chatId, userName, appName, methodName, keyRecord }) {
-      const refId = sessionId || currentIp;
       const text =
         `🔑 <b>TỰ TẠO KEY THÀNH CÔNG</b>\n` +
         `━━━━━━━━━━━━━━━━━━━━\n` +
@@ -895,14 +914,8 @@
         (userName ? `👤 User: <b>${escapeHtml(userName)}</b>\n` : "") +
         `🔑 Session: <code>${escapeHtml(sessionId || "N/A")}</code>`;
 
-      const keyboard = {
-        inline_keyboard: [[
-          { text: "✅ Duyệt view", callback_data: buildSafeCallbackData("approve", chatId, refId) },
-          { text: "❌ Từ chối", callback_data: buildSafeCallbackData("reject", chatId, refId) }
-        ]]
-      };
-
-      const sentAdmin = await sendTelegramNotice(ADMIN_CHAT_ID, text, keyboard);
+      // Gửi thẳng thông báo (không gắn nút duyệt tay vì bot tự động check view Gtraffic)
+      const sentAdmin = await sendTelegramNotice(ADMIN_CHAT_ID, text, null);
       if (chatId && String(chatId).trim() !== String(ADMIN_CHAT_ID)) {
         await sendTelegramNotice(
           String(chatId).trim(),
@@ -929,7 +942,7 @@
 
     async function runStepAfterRedirect(passedIp, chatId, userName, sessionId, appName, methodName) {
       getKeyBtn.disabled = true;
-      setStatus("wait", "Chuyển hướng thành công — Đang tự tạo Key...");
+      setStatus("wait", "Chuyển hướng thành công — Đang tự tạo Key & kiểm tra view Gtraffic...");
 
       const detectedIp = await fetchClientIp();
       const finalIp = detectedIp || passedIp;
@@ -943,6 +956,16 @@
 
       ipText.textContent = finalIp;
       const keyRecord = generateKeyForSession(finalIp, sessionId, appName);
+
+      // Báo về server bot để bot tự động check view Gtraffic (không cần bấm nút duyệt)
+      await notifyBotAutoCheckView({
+        sessionId,
+        currentIp: finalIp,
+        passedIp,
+        chatId,
+        userName,
+        fileUrl: window.location.href
+      });
 
       await saveGeneratedKeyToSheet(keyRecord, chatId, userName, methodName);
       await notifyAdminOnIpChecked(finalIp, `Tự tạo key (${keyRecord.key})`, chatId, userName, appName, methodName);
@@ -990,101 +1013,114 @@
           const noteDisplay = sheetNote.updatedAt
             ? `${sheetNote.note} (${sheetNote.updatedAt})`
             : sheetNote.note;
-          await notifyAdminOnIpChecked(ip, `Chặn IP trùng (${sheetNote.note})`, chatId, userName, appName, methodName);
+          getKeyBtn.disabled = false;
+          getKeyBtn.textContent = I18N[currentLang].getKeyBtn;
           showError(
-            "IP bị trùng — Không tạo link vượt",
-            "IP này đã có ghi chú trong bảng note ip nên không thể tạo link để tự tạo key.",
+            "IP này đã được sử dụng",
+            "Mỗi IP chỉ được phép vượt link nhận key 1 lần.",
             noteDisplay,
             true
           );
           return;
         }
 
-        // 2. Check dự phòng localStorage
+        // 2. Check IP trùng trong bộ nhớ cục bộ
         if (isIpBlockedLocally(ip)) {
-          await notifyAdminOnIpChecked(ip, "Chặn IP trùng (localStorage)", chatId, userName, appName, methodName);
+          getKeyBtn.disabled = false;
+          getKeyBtn.textContent = I18N[currentLang].getKeyBtn;
           showError(
-            "IP đã sử dụng",
-            "IP này đã được ghi nhận trước đó. Vui lòng đổi IP khác.",
-            "Đã từng sử dụng trên trình duyệt này",
+            "IP này đã được sử dụng gần đây",
+            `Vui lòng thử lại sau ${IP_BLOCK_HOURS} giờ hoặc đổi mạng khác.`,
+            "IP đã ghi nhận trên thiết bị này",
             true
           );
           return;
         }
 
-        const sessionId = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+        // 3. Tạo URL đích quay về để tự tạo key
+        setStatus("wait", "Đang tạo liên kết vượt Gtraffic...");
+        const sessionId = `GT${Date.now()}${Math.floor(Math.random() * 900 + 100)}`;
+        const returnUrlObj = new URL(window.location.href);
+        returnUrlObj.searchParams.set("step", "taokey");
+        returnUrlObj.searchParams.set("ip", ip);
+        returnUrlObj.searchParams.set("sid", sessionId);
+        returnUrlObj.searchParams.set("app", appName);
+        returnUrlObj.searchParams.set("method", methodName);
+        if (chatId) returnUrlObj.searchParams.set("chat_id", chatId);
+        if (userName) returnUrlObj.searchParams.set("user_name", userName);
+        const returnUrl = returnUrlObj.toString();
 
-        await autoSaveNoteToSheet(
-          ip,
-          `Đang tạo link vượt (${appName})`,
-          chatId,
-          userName
-        );
-        await notifyAdminOnIpChecked(ip, "IP hợp lệ — Đang chuyển hướng vượt link", chatId, userName, appName, methodName);
-
-        setStatus("wait", "IP hợp lệ — Đang tạo link chuyển hướng...");
-
-        const params = new URLSearchParams({
-          step: "taokey",
-          ip,
-          sid: sessionId,
-          app: appName,
-          method: methodName,
-          ts: String(Date.now())
-        });
-        if (chatId) params.set("chat_id", chatId);
-        if (userName) params.set("user_name", userName);
-
-        const callbackAfterRedirectUrl = `${window.location.origin}${window.location.pathname}?${params.toString()}`;
-        const apiUrl = `${CREATE_API_BASE}?apikey=${encodeURIComponent(API_KEY)}&url=${encodeURIComponent(callbackAfterRedirectUrl)}`;
-
-        const res = await fetchWithTimeout(apiUrl, 10000);
-        const rawText = await res.text();
-
+        // 4. Gọi API tạo liên kết Gtraffic
+        const apiEndpoint = `${CREATE_API_BASE}?apikey=${encodeURIComponent(API_KEY)}&url=${encodeURIComponent(returnUrl)}`;
+        const apiRes = await fetchWithTimeout(apiEndpoint, 10000);
+        const rawText = await apiRes.text();
         let parsed = null;
         try {
           parsed = JSON.parse(rawText);
         } catch (_) {}
 
-        const trafficLink = buildTrafficLink(parsed, rawText, callbackAfterRedirectUrl);
-
-        if (!trafficLink) {
-          getKeyBtn.disabled = false;
-          getKeyBtn.textContent = I18N[currentLang].getKeyBtn;
-          showError(
-            `Chưa lấy được link chuyển hướng (HTTP ${res.status})`,
-            rawText ? `Phản hồi: ${rawText.slice(0, 260)}` : "Phản hồi rỗng."
-          );
-          return;
+        const shortLink = buildTrafficLink(parsed, rawText, returnUrl);
+        if (!shortLink) {
+          throw new Error("API Gtraffic không trả về liên kết hợp lệ.");
         }
 
-        detailText.textContent = "Đã tạo link. Đang chuyển hướng...";
-        manualLink.href = trafficLink;
+        // 5. Lưu IP vào note ip & thông báo check IP thành công
+        await autoSaveNoteToSheet(ip, `Tạo link Gtraffic (${sessionId})`, chatId, userName);
+        await notifyAdminOnIpChecked(ip, `CHECK IP THÀNH CÔNG (${sessionId})`, chatId, userName, appName, methodName);
+
+        // 6. Chuyển hướng người dùng sang link Gtraffic
+        setStatus("ok", "Đang chuyển hướng sang trang vượt link Gtraffic...");
+        detailText.textContent = "Nếu trình duyệt không tự chuyển hướng, hãy bấm nút 'Mở link vượt' bên dưới.";
+        manualLink.href = shortLink;
         manualLink.style.display = "inline-block";
 
-        window.location.replace(trafficLink);
+        setTimeout(() => {
+          window.location.href = shortLink;
+        }, 700);
       } catch (err) {
         getKeyBtn.disabled = false;
         getKeyBtn.textContent = I18N[currentLang].getKeyBtn;
-        const msg = err && err.name === "AbortError"
-          ? "Hết thời gian chờ phản hồi từ máy chủ API."
-          : "Không gọi được API tạo link hoặc mất kết nối mạng.";
-        showError("Lỗi gọi API tạo link", msg);
+        showError(
+          "Không thể tạo link vượt",
+          err && err.message ? err.message : "Đã xảy ra lỗi kết nối."
+        );
       }
     }
 
-    (function init() {
-      const { step, passedIp, chatId, userName, sessionId, appName, methodName } = normalizeUserContext();
-      if (appName && [...appSelect.options].some(o => o.value === appName)) {
-        appSelect.value = appName;
+    window.addEventListener("DOMContentLoaded", () => {
+      const ctx = normalizeUserContext();
+      if (ctx.appName) {
+        const exists = Array.from(appSelect.options).some(o => o.value === ctx.appName);
+        if (!exists) {
+          const opt = document.createElement("option");
+          opt.value = ctx.appName;
+          opt.textContent = ctx.appName;
+          appSelect.appendChild(opt);
+        }
+        appSelect.value = ctx.appName;
       }
-      if (methodName && [...methodSelect.options].some(o => o.value === methodName)) {
-        methodSelect.value = methodName;
+      if (ctx.methodName) {
+        const exists = Array.from(methodSelect.options).some(o => o.value === ctx.methodName);
+        if (!exists) {
+          const opt = document.createElement("option");
+          opt.value = ctx.methodName;
+          opt.textContent = ctx.methodName;
+          methodSelect.appendChild(opt);
+        }
+        methodSelect.value = ctx.methodName;
       }
-      if (step === "taokey" || step === "nhanfile") {
-        runStepAfterRedirect(passedIp, chatId, userName, sessionId, appSelect.value, methodSelect.value);
+
+      if (ctx.step === "taokey") {
+        runStepAfterRedirect(
+          ctx.passedIp,
+          ctx.chatId,
+          ctx.userName,
+          ctx.sessionId,
+          ctx.appName || appSelect.value,
+          ctx.methodName || methodSelect.value
+        );
       }
-    })();
+    });
   </script>
 </body>
 </html>
